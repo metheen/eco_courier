@@ -1,0 +1,15 @@
+[theme]
+base               = "light"
+primaryColor       = "#16a34a"
+backgroundColor    = "#f7faf9"
+secondaryBackgroundColor = "#ffffff"
+textColor          = "#0f172a"
+font               = "sans serif"
+
+[server]
+runOnSave    = true
+headless     = true
+fileWatcherType = "auto"
+
+[browser]
+gatherUsageStats = false

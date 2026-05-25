@@ -1,0 +1,12 @@
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.claude/
+data/users.db
+data/users.db-*
+data/users.db.bak*
+data/qlearning_model_*.npz
+*.log
+.streamlit/secrets.toml
+.DS_Store

@@ -1,0 +1,69 @@
+# /etc/systemd/system/ecocourier.service
+#
+# EcoCourier — Streamlit (EcoCourier) production unit
+# ----------------------------------------------------------------
+# Kurulum:
+#   sudo cp deploy/ecocourier.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ecocourier
+#
+# Log takibi:
+#   sudo journalctl -u ecocourier -f
+#
+# Yeniden yukleme (kod guncellendi):
+#   sudo systemctl restart ecocourier
+
+[Unit]
+Description=EcoCourier - Streamlit RL Optimization (EcoCourier)
+Documentation=https://streamlit.io/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# Dedicated unprivileged user (asagidaki DEPLOY adimlarinda olusturulur).
+# Root yerine ayri kullanici kullanmak guvenligin tabanidir.
+User=ecocourier
+Group=ecocourier
+
+# Proje root'u — bu yola gore tum goreceli path'ler cozulur
+# (data/users.db, data/qlearning_model_*.npz vs. burada aranir).
+WorkingDirectory=/opt/ecocourier
+
+# Streamlit'i venv binary'sinden cagiriyoruz (sistem python ile bagimsiz)
+#   --server.address=127.0.0.1  -> SADECE localhost; disari Nginx acar
+#   --server.port=8501          -> Nginx upstream'i bu portu hedefler
+#   --server.headless=true      -> server'da tarayici acmaya calismasin
+#   --browser.gatherUsageStats=false -> telemetri kapali
+ExecStart=/opt/ecocourier/venv/bin/streamlit run app.py \
+    --server.address=127.0.0.1 \
+    --server.port=8501 \
+    --server.headless=true \
+    --browser.gatherUsageStats=false
+
+# Cokunce/Streamlit OOM kill alirsa otomatik geri gelir (5sn bekle)
+Restart=always
+RestartSec=5
+
+# stdout/stderr -> journald  (journalctl -u ecocourier -f ile takip)
+StandardOutput=journal
+StandardError=journal
+
+# Python ciktilarini tamponsuz akit (log'lar gercek zamanli gelir)
+Environment=PYTHONUNBUFFERED=1
+# Turkce karakter sorunlarini onlemek icin UTF-8 locale
+Environment=LANG=tr_TR.UTF-8
+Environment=LC_ALL=tr_TR.UTF-8
+
+# ── Guvenlik sertlestirmeleri (systemd best-practice) ───────────────────────
+NoNewPrivileges=true         # process yeni privilege alamaz
+PrivateTmp=true              # izole /tmp
+ProtectSystem=full           # /usr, /boot, /etc read-only
+ProtectHome=true             # diger kullanicilarin home'una erisemez
+ProtectKernelTunables=true   # /proc/sys, /sys read-only
+ProtectKernelModules=true    # kernel module yukleyemez
+ProtectControlGroups=true    # cgroup root r/o
+
+[Install]
+WantedBy=multi-user.target
