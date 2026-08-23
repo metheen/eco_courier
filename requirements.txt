@@ -6,24 +6,24 @@
 numpy>=1.24,<2
 
 # RL ortamı (Gymnasium API)
-gymnasium>=0.29
+gymnasium>=0.29,<2
 
 # HTTP + harita servisleri
-requests>=2.31
+requests>=2.31,<3
 
 # UI + görselleştirme
 streamlit>=1.30,<1.50
-streamlit-folium>=0.20
-folium>=0.15
-pandas>=2.0
-matplotlib>=3.7
+streamlit-folium>=0.20,<1
+folium>=0.15,<1
+pandas>=2.0,<3
+matplotlib>=3.7,<4
 
 # Endustri referans VRPTW cozucu (opsiyonel entegrasyon)
-ortools>=9.8
+ortools>=9.8,<10
 protobuf>=5.26,<6
 
 # Excel raporu (.xlsx) — Kurumsal Vardiya & Surdurulebilirlik raporu icin
-xlsxwriter>=3.2
+xlsxwriter>=3.2,<4
 
 # Test
-pytest>=7.4
+pytest>=7.4,<9
