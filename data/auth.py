@@ -22,10 +22,27 @@ from typing import Any
 DB_YOLU = "data/users.db"
 
 # PBKDF2 parametreleri
-_HASH_ALG    = "sha256"
-_ITERATIONS  = 200_000
-_DKLEN       = 32
-_SALT_BYTES  = 16
+#
+# _ITERATIONS yeni kayitlar ve kademeli yukseltme icin HEDEF degerdir.
+# OWASP'in PBKDF2-HMAC-SHA256 icin guncel onerisi 600.000.
+#
+# Iterasyon sayisi artik kayit basina users.iterations sutununda saklanir.
+# Boylece hedef degeri yukselttigimizde eski sifreler gecersiz OLMAZ:
+# kullanici giris yaptiginda hash'i sessizce yeni parametreyle yeniden yazilir
+# (bkz. giris()). Sutunu olmayan cok eski kayitlar _ITERATIONS_LEGACY sayilir.
+_HASH_ALG          = "sha256"
+_ITERATIONS        = 600_000
+_ITERATIONS_LEGACY = 200_000
+_DKLEN             = 32
+_SALT_BYTES        = 16
+
+# Parola uzunluk alt siniri. OWASP asgari 8 karakter onerir.
+_MIN_PASSWORD_LEN = 8
+
+# Kullanici adi sizdirmamak icin kullanilan sabit salt: kullanici bulunamasa
+# bile ayni maliyette bir PBKDF2 dogrulamasi yapilir, boylece yanit suresi
+# "kullanici var mi" sorusunu ele vermez (user enumeration savunmasi).
+_DUMMY_SALT = b"\x00" * _SALT_BYTES
 
 
 # ── Bağlantı yönetimi ────────────────────────────────────────────────────────
@@ -66,6 +83,7 @@ def init_db() -> None:
                 depot_id          INTEGER,
                 role              TEXT NOT NULL DEFAULT 'admin',
                 linked_courier_id INTEGER,
+                iterations        INTEGER NOT NULL DEFAULT 200000,
                 created_at        TEXT DEFAULT CURRENT_TIMESTAMP
             )
             """
@@ -78,6 +96,12 @@ def init_db() -> None:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'")
         if "linked_courier_id" not in mevcut_user_kolonlari:
             c.execute("ALTER TABLE users ADD COLUMN linked_courier_id INTEGER")
+        if "iterations" not in mevcut_user_kolonlari:
+            # Sutun yoksa kayitlar eski parametreyle olusturulmus demektir.
+            c.execute(
+                "ALTER TABLE users ADD COLUMN iterations "
+                f"INTEGER NOT NULL DEFAULT {_ITERATIONS_LEGACY}"
+            )
         c.execute(
             """
             CREATE TABLE IF NOT EXISTS optimization_runs (
@@ -212,14 +236,17 @@ def init_db() -> None:
 
 # ── Hash yardımcıları ────────────────────────────────────────────────────────
 
-def _hash_password(password: str, salt: bytes) -> bytes:
+def _hash_password(password: str, salt: bytes,
+                   iterations: int = _ITERATIONS) -> bytes:
     return hashlib.pbkdf2_hmac(
-        _HASH_ALG, password.encode("utf-8"), salt, _ITERATIONS, dklen=_DKLEN
+        _HASH_ALG, password.encode("utf-8"), salt, iterations, dklen=_DKLEN
     )
 
 
-def _verify_password(password: str, salt: bytes, expected: bytes) -> bool:
-    h = _hash_password(password, salt)
+def _verify_password(password: str, salt: bytes, expected: bytes,
+                     iterations: int = _ITERATIONS_LEGACY) -> bool:
+    """Sabit zamanli dogrulama. iterations, kaydin olusturuldugu degerdir."""
+    h = _hash_password(password, salt, iterations)
     return secrets.compare_digest(h, expected)
 
 
@@ -257,24 +284,25 @@ def kayit(
     username = (username or "").strip()
     if len(username) < 3:
         return False, "Kullanıcı adı en az 3 karakter olmalı."
-    if len(password) < 4:
-        return False, "Parola en az 4 karakter olmalı."
+    if len(password) < _MIN_PASSWORD_LEN:
+        return False, f"Parola en az {_MIN_PASSWORD_LEN} karakter olmalı."
     if role not in _GECERLI_ROLLER:
         return False, f"Geçersiz rol: {role!r}"
     if kullanici_var(username):
         return False, "Bu kullanıcı adı zaten kayıtlı."
 
     salt = secrets.token_bytes(_SALT_BYTES)
-    pwd_hash = _hash_password(password, salt)
+    pwd_hash = _hash_password(password, salt, _ITERATIONS)
     try:
         with _conn() as c:
             c.execute(
                 "INSERT INTO users (username, salt, pwd_hash, depot_id, "
-                "role, linked_courier_id) VALUES (?, ?, ?, ?, ?, ?)",
+                "role, linked_courier_id, iterations) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (username, salt, pwd_hash,
                  int(depot_id) if depot_id is not None else None,
                  role,
-                 int(linked_courier_id) if linked_courier_id is not None else None),
+                 int(linked_courier_id) if linked_courier_id is not None else None,
+                 _ITERATIONS),
             )
         return True, "Hesap oluşturuldu. Giriş yapabilirsiniz."
     except sqlite3.IntegrityError:
@@ -289,17 +317,35 @@ def giris(username: str, password: str) -> tuple[bool, str]:
 
     with _conn() as c:
         r = c.execute(
-            "SELECT salt, pwd_hash FROM users WHERE username = ?",
+            "SELECT salt, pwd_hash, iterations FROM users WHERE username = ?",
             (username,),
         ).fetchone()
 
+    # Kullanici yoksa da ayni maliyette bir dogrulama yapariz. Aksi halde
+    # yanit suresi ve mesaj farki "bu kullanici adi kayitli mi" sorusunu
+    # ele verir (user enumeration). Mesaj her iki durumda ayni.
     if r is None:
-        return False, "Kullanıcı bulunamadı."
+        _verify_password(password, _DUMMY_SALT, b"\x00" * _DKLEN, _ITERATIONS)
+        return False, "Kullanıcı adı veya parola hatalı."
 
-    salt, expected = r
-    if _verify_password(password, salt, expected):
-        return True, "Giriş başarılı."
-    return False, "Parola yanlış."
+    salt, expected, iterations = r
+    iterations = int(iterations or _ITERATIONS_LEGACY)
+    if not _verify_password(password, salt, expected, iterations):
+        return False, "Kullanıcı adı veya parola hatalı."
+
+    # Kademeli yukseltme: kayit hedeften dusuk bir iterasyonla olusturulmussa,
+    # dogru parolayi elimizdeyken hash'i yeni parametreyle yeniden yaz.
+    if iterations < _ITERATIONS:
+        yeni_salt = secrets.token_bytes(_SALT_BYTES)
+        yeni_hash = _hash_password(password, yeni_salt, _ITERATIONS)
+        with _conn() as c:
+            c.execute(
+                "UPDATE users SET salt = ?, pwd_hash = ?, iterations = ? "
+                "WHERE username = ?",
+                (yeni_salt, yeni_hash, _ITERATIONS, username),
+            )
+
+    return True, "Giriş başarılı."
 
 
 def get_depot(username: str) -> int | None:
